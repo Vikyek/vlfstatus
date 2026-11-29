@@ -1,0 +1,77 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run Tests & Checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Run pre-flight checks
+        if: hashFiles('scripts/agent-preflight-check.sh') != ''
+        run: bash scripts/agent-preflight-check.sh
+
+      - name: Run shell syntax checks
+        run: |
+          set -euo pipefail
+          sh_files=$(find . -maxdepth 3 -name '*.sh' -not -path './.git/*' | sort)
+          if [ -n "$sh_files" ]; then
+            while IFS= read -r f; do
+              bash -n "$f"
+            done <<< "$sh_files"
+            if command -v shellcheck >/dev/null 2>&1; then
+              echo "$sh_files" | xargs shellcheck || true
+            fi
+          fi
+
+      - name: Auto-detect and run test suite
+        run: |
+          set -euo pipefail
+          if [ -f Makefile ] && grep -qE '^test[[:space:]]*:' Makefile; then
+            echo "Running Makefile test target..."
+            make test
+          elif [ -f Cargo.toml ]; then
+            echo "Running cargo test..."
+            cargo test --locked || cargo test
+          elif [ -f package.json ] && python3 -c "import json, sys; d = json.load(open('package.json')); s = d.get('scripts', {}).get('test', ''); sys.exit(0 if s and 'no test specified' not in s else 1)"; then
+            echo "Running npm test..."
+            npm ci
+            npm test
+          elif [ -f pyproject.toml ] || [ -f pytest.ini ] || [ -f requirements.txt ] || find . -maxdepth 3 \( -name 'test_*.py' -o -name '*_test.py' \) | grep -q .; then
+            if [ -f requirements.txt ]; then
+              python3 -m venv .venv
+              .venv/bin/pip install -r requirements.txt
+              PATH="$PWD/.venv/bin:$PATH"
+            fi
+            if python3 -m pytest --version >/dev/null 2>&1; then
+              echo "Running pytest..."
+              python3 -m pytest
+            else
+              echo "Running Python unittest discovery..."
+              python3 -m unittest discover -b
+            fi
+          else
+            echo "No standard test suite detected; skipping."
+          fi

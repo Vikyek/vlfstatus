@@ -1,0 +1,313 @@
+name: Auto-Bump Version
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/**'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: 'Version bump mode'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: auto-bump-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  auto-bump:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        !startsWith(github.event.head_commit.message, 'chore(release):') &&
+        !contains(github.event.head_commit.message, '[skip ci]') &&
+        !contains(github.event.head_commit.message, '[skip bump]')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Bump version, commit, tag, and trigger release
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          BUMP_TYPE: ${{ inputs.bump_type || 'auto' }}
+        run: |
+          set -euo pipefail
+
+          read_version() {
+            local ver=""
+
+            if [ -f PKGBUILD ]; then
+              local pkgname is_vcs=false
+              pkgname=$(grep -Po '^[[:space:]]*pkgname=\K[^\s#]+' PKGBUILD | head -n 1 | tr -d '"'\''()') || true
+              if [[ "$pkgname" == *-git ]] || grep -qE '^[[:space:]]*pkgver\s*\(\)' PKGBUILD; then
+                is_vcs=true
+              fi
+              if [ "$is_vcs" = false ]; then
+                ver=$(grep -Po '^[[:space:]]*pkgver=\K[^\s#]+' PKGBUILD | head -n 1 | tr -d '"'\''') || true
+              fi
+            fi
+
+            if [ -z "$ver" ] && [ -f pyproject.toml ]; then
+              ver=$(sed -n -E 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*["\047]([^"\047]+)["\047].*/\1/p' pyproject.toml | head -n 1) || true
+            fi
+
+            if [ -z "$ver" ] && [ -f package.json ]; then
+              ver=$(sed -n -E 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' package.json | head -n 1) || true
+            fi
+
+            if [ -z "$ver" ] && [ -f Cargo.toml ]; then
+              ver=$(sed -n -E 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -n 1) || true
+            fi
+
+            if [ -z "$ver" ] && [ -f VERSION ]; then
+              ver=$(tr -d '[:space:]' < VERSION) || true
+            fi
+
+            if [ -z "$ver" ] && [ -f Makefile ]; then
+              ver=$(sed -n -E 's/^[[:space:]]*VERSION[[:space:]]*=[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' Makefile | head -n 1) || true
+            fi
+
+            printf '%s' "${ver#v}"
+          }
+
+          if [ -f scripts/bump-version.sh ]; then
+            bash scripts/bump-version.sh "$BUMP_TYPE"
+          else
+            head_subject=$(git log -1 --format=%s HEAD 2>/dev/null || true)
+            head_body=$(git log -1 --format=%B HEAD 2>/dev/null || true)
+
+            if [[ "$head_subject" =~ ^chore\(release\): ]] || [[ "$head_body" == *"[skip bump]"* ]] || [[ "$head_body" == *"[skip ci]"* ]]; then
+              echo "Skipping auto-bump: HEAD commit ('$head_subject') is a release/skip commit."
+              exit 0
+            fi
+
+            head_tags=$(git tag --points-at HEAD 'v*' 2>/dev/null || true)
+            if [ -n "$head_tags" ]; then
+              echo "Skipping auto-bump: HEAD is already tagged."
+              exit 0
+            fi
+
+            OLD_VER=$(read_version)
+            if [[ ! "$OLD_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "No bumpable semver version found ('${OLD_VER}'); skipping."
+              exit 0
+            fi
+
+            if [ "$BUMP_TYPE" = "auto" ]; then
+              LAST_TAG=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+              if [ -n "$LAST_TAG" ]; then
+                commit_range="${LAST_TAG}..HEAD"
+              else
+                commit_range="HEAD"
+              fi
+
+              subjects=$(git log "$commit_range" --format=%s 2>/dev/null || true)
+              bodies=$(git log "$commit_range" --format=%B 2>/dev/null || true)
+
+              if printf '%s\n' "$subjects" | grep -qE '^[[:alnum:]_-]+(\([^)]+\))?!:' || \
+                 printf '%s\n' "$bodies" | grep -qE '^BREAKING[ -]CHANGE:'; then
+                BUMP_KIND="major"
+              elif printf '%s\n' "$subjects" | grep -qE '^feat(\([^)]+\))?:'; then
+                BUMP_KIND="minor"
+              elif printf '%s\n' "$subjects" | grep -qE '^(fix|perf|refactor)(\([^)]+\))?:'; then
+                BUMP_KIND="patch"
+              else
+                echo "Skipping auto-bump: no bump-worthy commits since ${LAST_TAG:-repository start}."
+                exit 0
+              fi
+            else
+              BUMP_KIND="$BUMP_TYPE"
+            fi
+
+            IFS='.' read -r cur_major cur_minor cur_patch <<< "$OLD_VER"
+            case "$BUMP_KIND" in
+              major) NEW_VER="$((cur_major + 1)).0.0" ;;
+              minor) NEW_VER="${cur_major}.$((cur_minor + 1)).0" ;;
+              patch) NEW_VER="${cur_major}.${cur_minor}.$((cur_patch + 1))" ;;
+              *)
+                echo "ERROR: Invalid bump type '$BUMP_KIND'." >&2
+                exit 1
+                ;;
+            esac
+
+            echo "Bumping version (${BUMP_KIND}): ${OLD_VER} -> ${NEW_VER}"
+
+            python3 - "$OLD_VER" "$NEW_VER" <<'PY'
+          import os
+          import re
+          import sys
+
+          old_ver, new_ver = sys.argv[1], sys.argv[2]
+
+          def update_file(path, transform):
+              if not os.path.isfile(path):
+                  return
+              with open(path, "r", encoding="utf-8") as f:
+                  orig = f.read()
+              updated = transform(orig)
+              if updated != orig:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(updated)
+
+          if os.path.isfile("PKGBUILD"):
+              with open("PKGBUILD", "r", encoding="utf-8") as f:
+                  pk = f.read()
+              is_vcs = bool(
+                  re.search(r"^[ \t]*pkgname=.*-git", pk, re.M)
+                  or re.search(r"^[ \t]*pkgver[ \t]*\(\)", pk, re.M)
+              )
+              if not is_vcs:
+                  update_file(
+                      "PKGBUILD",
+                      lambda t: re.sub(
+                          r"^([ \t]*pkgrel=).*$",
+                          r"\g<1>1",
+                          re.sub(
+                              r"^([ \t]*pkgver=).*$",
+                              rf"\g<1>{new_ver}",
+                              t,
+                              count=1,
+                              flags=re.M,
+                          ),
+                          count=1,
+                          flags=re.M,
+                      ),
+                  )
+                  update_file(
+                      ".SRCINFO",
+                      lambda t: re.sub(
+                          r"^([ \t]*pkgrel = ).*$",
+                          r"\g<1>1",
+                          re.sub(
+                              r"^([ \t]*pkgver = ).*$",
+                              rf"\g<1>{new_ver}",
+                              t.replace(f"-{old_ver}.tar.gz", f"-{new_ver}.tar.gz").replace(
+                                  f"/v{old_ver}.tar.gz", f"/v{new_ver}.tar.gz"
+                              ),
+                              count=1,
+                              flags=re.M,
+                          ),
+                          count=1,
+                          flags=re.M,
+                      ),
+                  )
+
+          update_file(
+              "pyproject.toml",
+              lambda t: re.sub(
+                  r'^([ \t]*version[ \t]*=[ \t]*["\'])' + re.escape(old_ver) + r'(["\'])',
+                  rf"\g<1>{new_ver}\g<2>",
+                  t,
+                  count=1,
+                  flags=re.M,
+              ),
+          )
+          update_file(
+              "package.json",
+              lambda t: re.sub(
+                  r'^([ \t]*"version"[ \t]*:[ \t]*")' + re.escape(old_ver) + r'(")',
+                  rf"\g<1>{new_ver}\g<2>",
+                  t,
+                  count=1,
+                  flags=re.M,
+              ),
+          )
+          update_file(
+              "package-lock.json",
+              lambda t: re.sub(
+                  r'^([ \t]*"version"[ \t]*:[ \t]*")' + re.escape(old_ver) + r'(")',
+                  rf"\g<1>{new_ver}\g<2>",
+                  t,
+                  count=2,
+                  flags=re.M,
+              ),
+          )
+          update_file(
+              "Cargo.toml",
+              lambda t: re.sub(
+                  r'^([ \t]*version[ \t]*=[ \t]*")' + re.escape(old_ver) + r'(")',
+                  rf"\g<1>{new_ver}\g<2>",
+                  t,
+                  count=1,
+                  flags=re.M,
+              ),
+          )
+          update_file(
+              "VERSION",
+              lambda t: t.replace(old_ver, new_ver, 1),
+          )
+          update_file(
+              "Makefile",
+              lambda t: re.sub(
+                  r'^([ \t]*VERSION[ \t]*=[ \t]*)' + re.escape(old_ver) + r'([ \t]*)$',
+                  rf"\g<1>{new_ver}\g<2>",
+                  t,
+                  count=1,
+                  flags=re.M,
+              ),
+          )
+          PY
+          fi
+
+          if git diff --quiet; then
+            echo "No version changes produced; skipping commit and tag."
+            exit 0
+          fi
+
+          NEW_VER=$(read_version)
+          if [ -z "$NEW_VER" ]; then
+            echo "ERROR: Failed to read bumped version." >&2
+            exit 1
+          fi
+
+          TAG="v${NEW_VER}"
+          echo "Bumped version to ${NEW_VER} (tag: ${TAG})"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists on origin. Skipping push."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add -u
+          git commit -m "chore(release): bump version to ${TAG}"
+          git tag -d "${TAG}" 2>/dev/null || true
+          git tag -a "${TAG}" -m "Release ${TAG}"
+
+          git push origin HEAD:main
+          git push origin "refs/tags/${TAG}"
+          echo "Successfully pushed main and tag ${TAG} to origin."
+
+          # Dispatch aur-release workflow if GH_PAT was not set and workflow exists
+          if [ -z "${GH_PAT:-}" ] && [ -f .github/workflows/aur-release.yml ]; then
+            echo "GH_PAT not provided; dispatching aur-release.yml explicitly via GitHub CLI..."
+            sleep 2
+            gh workflow run aur-release.yml --ref "${TAG}" || (sleep 3 && gh workflow run aur-release.yml --ref "${TAG}") || echo "Warning: Failed to dispatch aur-release.yml"
+          elif [ -n "${GH_PAT:-}" ]; then
+            echo "Tag pushed with GH_PAT; tag push event will trigger aur-release.yml automatically."
+          fi
