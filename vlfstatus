@@ -22,7 +22,7 @@ Options:
   -h, --help    Display this help message and exit
 
 Configuration:
-  ~/.config/vlfstatus/config    User overrides (COLOR_*, MULTI_ACCOUNT_MODE)
+  ~/.config/vlfstatus/config    User overrides (COLOR_*, MULTI_ACCOUNT_MODE, WIFI_INTERFACE)
   ~/.cache/bar_colors.sh        Dynamic theme color palette
 EOF
 }
@@ -105,7 +105,7 @@ while true; do
 				while IFS='=' read -r key val || [ -n "$key" ]; do
 					[[ -z "$key" || "$key" == \#* ]] && continue
 					key="${key//[[:space:]]/}"
-					if [[ "$key" =~ ^(COLOR_[a-zA-Z0-9_]+|MULTI_ACCOUNT_MODE)$ ]]; then
+					if [[ "$key" =~ ^(COLOR_[a-zA-Z0-9_]+|MULTI_ACCOUNT_MODE|WIFI_INTERFACE)$ ]]; then
 						val="${val%\"}"
 						val="${val#\"}"
 						val="${val%\'}"
@@ -122,10 +122,21 @@ while true; do
 	printf -v DATETIME "%(%a %d %b %H:%M:%S)T" -1
 	# ⚡ Bolt Optimization: Use CLI-native formatting flag to avoid grep/sed fork/exec overhead.
 	# Also avoid expensive nmcli subshell entirely when disconnected by checking sysfs first.
-	read -r WIFI_STATE 2>/dev/null < /sys/class/net/wlp8s0/operstate || WIFI_STATE="down"
+	WIFI_IFACE="${WIFI_INTERFACE:-}"
+	if [ -z "$WIFI_IFACE" ]; then
+		for _wdir in /sys/class/net/*/wireless; do
+			if [ -d "$_wdir" ]; then
+				_wname="${_wdir%/wireless}"
+				WIFI_IFACE="${_wname##*/}"
+				break
+			fi
+		done
+	fi
+	WIFI_IFACE="${WIFI_IFACE:-wlp8s0}"
+	read -r WIFI_STATE 2>/dev/null < "/sys/class/net/${WIFI_IFACE}/operstate" || WIFI_STATE="down"
 	if [[ "$WIFI_STATE" == "up" ]]; then
 		if (( TICK % 5 == 2 )) || [[ -z "$WIFI_RAW" || "$WIFI_RAW" == "--" ]]; then
-			WIFI_RAW=$(nmcli -t -f GENERAL.CONNECTION dev show wlp8s0 2>/dev/null)
+			WIFI_RAW=$(nmcli -g GENERAL.CONNECTION dev show "$WIFI_IFACE" 2>/dev/null)
 		fi
 	else
 		WIFI_RAW="--"
