@@ -71,6 +71,8 @@ echo "[]"
 LAST_NUM_ACCOUNTS=0
 LAST_UPDATED=""
 APP_INDICATORS=""
+BASE_APP_INDICATORS=""
+ICECCD_ACTIVE=0
 TICK=0
 LAST_CFG_STATE=""
 
@@ -399,19 +401,35 @@ while true; do
 		fi
 	fi
 
-	# Active App Indicators
+	# Active App & Cluster Indicators
 	# ⚡ Bolt Optimization: Rate limit expensive process checks to run every 5 ticks
 	if (( TICK % 5 == 1 )); then
-		APP_INDICATORS=""
+		BASE_APP_INDICATORS=""
 		if systemctl --user is-active --quiet jules-listener.service 2>/dev/null; then
-			APP_INDICATORS="$APP_INDICATORS <span color='#FFD700'>󱚝</span>"
+			BASE_APP_INDICATORS="$BASE_APP_INDICATORS <span color='#FFD700'>󱚝</span>"
 		fi
 		if pgrep -f gitkraken >/dev/null 2>&1; then
-			APP_INDICATORS="$APP_INDICATORS <span color='#179287'></span>"
+			BASE_APP_INDICATORS="$BASE_APP_INDICATORS <span color='#179287'></span>"
 		fi
 		if pgrep -x dockerd >/dev/null 2>&1; then
-			APP_INDICATORS="$APP_INDICATORS <span color='#2496ed'>󰡨</span>"
+			BASE_APP_INDICATORS="$BASE_APP_INDICATORS <span color='#2496ed'>󰡨</span>"
 		fi
+		if pgrep -x iceccd >/dev/null 2>&1 || systemctl is-active --quiet iceccd 2>/dev/null; then
+			ICECCD_ACTIVE=1
+		else
+			ICECCD_ACTIVE=0
+		fi
+	fi
+
+	APP_INDICATORS="$BASE_APP_INDICATORS"
+	if [ -e /run/icecc-thermal-paused ]; then
+		APP_INDICATORS="$APP_INDICATORS <span color='#FF5555'>󰈸</span>"
+	fi
+	if [ -e /run/mkvpkg-manual-paused ]; then
+		APP_INDICATORS="$APP_INDICATORS <span color='#FFAA00'>󰏤</span>"
+	fi
+	if [ "$ICECCD_ACTIVE" -eq 1 ] && { [ -e "$HOME/.cache/mkvpkg-tray.lock" ] || pgrep -x mkvpkg >/dev/null 2>&1 || pgrep -x mkvpkg-build >/dev/null 2>&1; }; then
+		APP_INDICATORS="$APP_INDICATORS <span color='#50FA7B'>󰑮</span>"
 	fi
 
 	# Build BAR with Quota on the leftmost side (swapped with WiFi)

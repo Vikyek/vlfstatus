@@ -55,6 +55,18 @@ class TestVlfstatus(unittest.TestCase):
         self.assertIn('Unknown option: --invalid-option', result.stderr)
         self.assertEqual(result.stdout, '')
 
+    def test_cluster_indicators_configured(self):
+        """Verify cluster and pause indicators are properly defined with expected colors and glyphs."""
+        script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../vlfstatus'))
+        with open(script_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        self.assertIn('/run/icecc-thermal-paused', content)
+        self.assertIn("<span color='#FF5555'>󰈸</span>", content)
+        self.assertIn('/run/mkvpkg-manual-paused', content)
+        self.assertIn("<span color='#FFAA00'>󰏤</span>", content)
+        self.assertIn('mkvpkg-tray.lock', content)
+        self.assertIn("<span color='#50FA7B'>󰑮</span>", content)
+
     def test_fetch_quota_definitions(self):
         """Verify core functions are defined in fetch_quota."""
         self.assertTrue(hasattr(fetch_quota, 'get_client_secret'))
