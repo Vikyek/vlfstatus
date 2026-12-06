@@ -22,7 +22,7 @@ Options:
   -h, --help    Display this help message and exit
 
 Configuration:
-  ~/.config/vlfstatus/config    User overrides (COLOR_*, MULTI_ACCOUNT_MODE, WIFI_INTERFACE)
+  ~/.config/vlfstatus/config    User overrides (COLOR_*, MULTI_ACCOUNT_MODE [sum|combine|separate], WIFI_INTERFACE)
   ~/.cache/bar_colors.sh        Dynamic theme color palette
 EOF
 }
@@ -211,7 +211,9 @@ while true; do
 	if command -v agy >/dev/null 2>&1 && [ -f "$HOME"/.cache/agy_quota.json ]; then
 		# ⚡ Bolt Optimization: Cache JSON parsing by tracking file mtime using bash built-in `-nt`.
 		# Avoids executing `stat` and 9 expensive `grep` subprocesses every second.
-		if [ "$HOME"/.cache/agy_quota.json -nt "$HOME"/.cache/agy_quota.marker ] 2>/dev/null || [ ! -f "$HOME"/.cache/agy_quota.marker ]; then
+		if [ "$HOME"/.cache/agy_quota.json -nt "$HOME"/.cache/agy_quota.marker ] 2>/dev/null || \
+		   [ ! -f "$HOME"/.cache/agy_quota.marker ] || \
+		   [ "$LAST_NUM_ACCOUNTS" -eq 0 ]; then
 			touch "$HOME"/.cache/agy_quota.marker 2>/dev/null || true
 
 			G_5H_ARR=($(grep -oP '"gemini_5h": "\K[0-9.]+' "$HOME"/.cache/agy_quota.json))
@@ -227,7 +229,7 @@ while true; do
 			LAST_NUM_ACCOUNTS=${#G_5H_ARR[@]}
 			LAST_UPDATED=$(grep -m 1 -oP '"last_updated_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json)
 
-			# Pre-calculate TOTAL_G and TOTAL_C for combined mode to avoid fork/exec per second
+			# Pre-calculate TOTAL_G and TOTAL_C for combined/sum mode to avoid fork/exec per second
 			if [ "$LAST_NUM_ACCOUNTS" -gt 0 ]; then
 				TOTAL_G_EXPR="0"
 				TOTAL_C_EXPR="0"
@@ -237,20 +239,39 @@ while true; do
 					C_5H="${C_5H_ARR[$i]}"
 					C_WK="${C_WK_ARR[$i]}"
 
-					G5H="${G_5H:-$G_WK}"
-					C5H="${C_5H:-$C_WK}"
+					G_WK_INT=${G_WK%.*}
+					if [ -n "$G_WK" ] && [ -n "$G_WK_INT" ] && [ "$G_WK_INT" -eq 0 ] && [ "$G_5H" != "0" ] && [ "$G_5H" != "0.0" ]; then
+						G5H="$G_WK"
+					else
+						G5H="${G_5H:-$G_WK}"
+					fi
+
+					C_WK_INT=${C_WK%.*}
+					if [ -n "$C_WK" ] && [ -n "$C_WK_INT" ] && [ "$C_WK_INT" -eq 0 ] && [ "$C_5H" != "0" ] && [ "$C_5H" != "0.0" ]; then
+						C5H="$C_WK"
+					else
+						C5H="${C_5H:-$C_WK}"
+					fi
 
 					TOTAL_G_EXPR="$TOTAL_G_EXPR + ${G5H:-0}"
 					TOTAL_C_EXPR="$TOTAL_C_EXPR + ${C5H:-0}"
 				done
-				CACHED_TOTAL_G=$(awk -v expr="$TOTAL_G_EXPR" -v count="$LAST_NUM_ACCOUNTS" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
-				CACHED_TOTAL_C=$(awk -v expr="$TOTAL_C_EXPR" -v count="$LAST_NUM_ACCOUNTS" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+
+				CURRENT_MODE=${MULTI_ACCOUNT_MODE:-"sum"}
+				if [ "$CURRENT_MODE" = "combine" ] || [ "$CURRENT_MODE" = "average" ]; then
+					CACHED_TOTAL_G=$(awk -v expr="$TOTAL_G_EXPR" -v count="$LAST_NUM_ACCOUNTS" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+					CACHED_TOTAL_C=$(awk -v expr="$TOTAL_C_EXPR" -v count="$LAST_NUM_ACCOUNTS" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+				else
+					# Default: "sum" / "summarical" across whole CPA pool
+					CACHED_TOTAL_G=$(awk -v expr="$TOTAL_G_EXPR" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+					CACHED_TOTAL_C=$(awk -v expr="$TOTAL_C_EXPR" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+				fi
 			fi
 		fi
 
 		if [ $LAST_NUM_ACCOUNTS -gt 0 ]; then
 			NOW=$EPOCHSECONDS
-			MULTI_ACCOUNT_MODE=${MULTI_ACCOUNT_MODE:-"combine"}
+			MULTI_ACCOUNT_MODE=${MULTI_ACCOUNT_MODE:-"sum"}
 			
 			REFRESH_TXT=""
 			if [ -n "$LAST_UPDATED" ]; then
@@ -301,20 +322,32 @@ while true; do
 					C_5H="${C_5H_ARR[$i]}"
 					C_WK="${C_WK_ARR[$i]}"
 
-					G5H="${G_5H:-$G_WK}"
-					G_EPOCH="${G_5H_EPOCH_ARR[$i]:-${G_WK_EPOCH_ARR[$i]}}"
+					G_WK_INT=${G_WK%.*}
+					if [ -n "$G_WK" ] && [ -n "$G_WK_INT" ] && [ "$G_WK_INT" -eq 0 ] && [ "$G_5H" != "0" ] && [ "$G_5H" != "0.0" ]; then
+						G5H="$G_WK"
+						G_EPOCH="${G_WK_EPOCH_ARR[$i]}"
+					else
+						G5H="${G_5H:-$G_WK}"
+						G_EPOCH="${G_5H_EPOCH_ARR[$i]:-${G_WK_EPOCH_ARR[$i]}}"
+					fi
 
-					C5H="${C_5H:-$C_WK}"
-					C_EPOCH="${C_5H_EPOCH_ARR[$i]:-${C_WK_EPOCH_ARR[$i]}}"
+					C_WK_INT=${C_WK%.*}
+					if [ -n "$C_WK" ] && [ -n "$C_WK_INT" ] && [ "$C_WK_INT" -eq 0 ] && [ "$C_5H" != "0" ] && [ "$C_5H" != "0.0" ]; then
+						C5H="$C_WK"
+						C_EPOCH="${C_WK_EPOCH_ARR[$i]}"
+					else
+						C5H="${C_5H:-$C_WK}"
+						C_EPOCH="${C_5H_EPOCH_ARR[$i]:-${C_WK_EPOCH_ARR[$i]}}"
+					fi
 
 					G_RESET="N/A"
-					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt 0 ]; then
+					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt "$NOW" ]; then
 						format_reset_time $((G_EPOCH - NOW))
 						G_RESET="$FORMATTED_RESET_TIME"
 					fi
 
 					C_RESET="N/A"
-					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt 0 ]; then
+					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt "$NOW" ]; then
 						format_reset_time $((C_EPOCH - NOW))
 						C_RESET="$FORMATTED_RESET_TIME"
 					fi
@@ -324,28 +357,39 @@ while true; do
 				done
 				QUOTA_TEXT="$QUOTA_TEXT${REFRESH_TXT}"
 			else
-				# Combined mode
+				# Combined or sum mode
 				# ⚡ Bolt Optimization: Batch awk floating-point math evaluation outside the high-frequency loop by caching.
 				MIN_G_EPOCH=99999999999
 				MIN_C_EPOCH=99999999999
 
 				for ((i=0; i<$LAST_NUM_ACCOUNTS; i++)); do
-					G_EPOCH="${G_5H_EPOCH_ARR[$i]:-${G_WK_EPOCH_ARR[$i]}}"
-					C_EPOCH="${C_5H_EPOCH_ARR[$i]:-${C_WK_EPOCH_ARR[$i]}}"
+					G_5H="${G_5H_ARR[$i]}"
+					G_WK="${G_WK_ARR[$i]}"
+					C_5H="${C_5H_ARR[$i]}"
+					C_WK="${C_WK_ARR[$i]}"
 
-					# Only consider epochs > 0
-					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt 0 ] && [ "$G_EPOCH" -lt "$MIN_G_EPOCH" ]; then
+					G_WK_INT=${G_WK%.*}
+					if [ -n "$G_WK" ] && [ -n "$G_WK_INT" ] && [ "$G_WK_INT" -eq 0 ] && [ "$G_5H" != "0" ] && [ "$G_5H" != "0.0" ]; then
+						G_EPOCH="${G_WK_EPOCH_ARR[$i]}"
+					else
+						G_EPOCH="${G_5H_EPOCH_ARR[$i]:-${G_WK_EPOCH_ARR[$i]}}"
+					fi
+
+					C_WK_INT=${C_WK%.*}
+					if [ -n "$C_WK" ] && [ -n "$C_WK_INT" ] && [ "$C_WK_INT" -eq 0 ] && [ "$C_5H" != "0" ] && [ "$C_5H" != "0.0" ]; then
+						C_EPOCH="${C_WK_EPOCH_ARR[$i]}"
+					else
+						C_EPOCH="${C_5H_EPOCH_ARR[$i]:-${C_WK_EPOCH_ARR[$i]}}"
+					fi
+
+					# Only consider future epochs > NOW
+					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt "$NOW" ] && [ "$G_EPOCH" -lt "$MIN_G_EPOCH" ]; then
 						MIN_G_EPOCH=$G_EPOCH
 					fi
-					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt 0 ] && [ "$C_EPOCH" -lt "$MIN_C_EPOCH" ]; then
+					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt "$NOW" ] && [ "$C_EPOCH" -lt "$MIN_C_EPOCH" ]; then
 						MIN_C_EPOCH=$C_EPOCH
 					fi
 				done
-
-				# ⚡ Bolt Optimization: Removed dead 'awk' subshell execution here.
-				# Explicitly prune dead code and unused/overridden subshell assignments
-				# to eliminate expensive fork/exec overhead in this high-frequency loop.
-
 
 				TOTAL_G=$CACHED_TOTAL_G
 				TOTAL_C=$CACHED_TOTAL_C

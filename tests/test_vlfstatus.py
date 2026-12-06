@@ -70,8 +70,18 @@ class TestVlfstatus(unittest.TestCase):
     def test_fetch_quota_definitions(self):
         """Verify core functions are defined in fetch_quota."""
         self.assertTrue(hasattr(fetch_quota, 'get_client_secret'))
+        self.assertTrue(hasattr(fetch_quota, 'get_client_id'))
         self.assertTrue(hasattr(fetch_quota, 'fetch_quota_from_agy_cli'))
+        self.assertTrue(hasattr(fetch_quota, 'fetch_quota_from_cpa_pool'))
+        self.assertTrue(hasattr(fetch_quota, 'get_cpa_pool_accounts'))
         self.assertTrue(hasattr(fetch_quota, 'refresh_token'))
+
+    def test_fetch_quota_once_flag(self):
+        """Verify fetch_quota.py --help and --once flags work cleanly."""
+        script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../fetch_quota.py'))
+        res = subprocess.run([sys.executable, script_path, '--help'], capture_output=True, text=True, timeout=5)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn('--once', res.stdout)
 
 if __name__ == '__main__':
     unittest.main()
