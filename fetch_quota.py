@@ -345,14 +345,14 @@ def format_tokens(n):
 def get_quota_format():
     val = os.environ.get("VLFSTATUS_QUOTA_FORMAT") or os.environ.get("QUOTA_FORMAT")
     if val:
-        return val
+        return val.strip("\"' ")
     config_path = os.path.expanduser("~/.config/vlfstatus/config")
     if os.path.exists(config_path):
         try:
             with open(config_path, "r") as f:
                 for line in f:
                     if line.startswith("QUOTA_FORMAT="):
-                        return line.split("=", 1)[1].strip("\"'")
+                        return line.split("=", 1)[1].strip("\"' \n\r")
         except Exception:
             pass
     return "both"
@@ -385,28 +385,51 @@ def compute_pool_summary(results):
     tot_c_5h = sum(float(a.get("claude_5h", "0%").rstrip("%")) for a in results)
     tot_c_wk = sum(float(a.get("claude_weekly", "0%").rstrip("%")) for a in results)
 
-    account_averages = []
-    for a in results:
-        g_val = float(a.get("gemini_5h", "0%").rstrip("%"))
-        c_val = float(a.get("claude_5h", "0%").rstrip("%"))
-        acc_avg = (g_val + c_val) / 2.0
-        account_averages.append(acc_avg)
-
-    if count > 0:
-        raw_pool_avg = sum(account_averages) / count
-    else:
-        raw_pool_avg = 0.0
-
-    pool_avg_pct = round(max(0.0, min(100.0, raw_pool_avg)), 1)
+    # Precise Token-Based Pool Aggregation
+    CAPACITIES = {
+        "gemini_5h": 100_000,
+        "gemini_weekly": 1_000_000,
+        "claude_5h": 100_000,
+        "claude_weekly": 1_000_000
+    }
     
-    total_limit = count * STD_LIMITS.get("5h", 100_000)
-    pool_avg_tokens = format_tokens(int(pool_avg_pct / 100 * total_limit))
+    total_capacity = 0
+    total_remaining = 0
+    
+    for a in results:
+        keys_present = [k for k in CAPACITIES if k in a]
+        if not keys_present:
+            keys_present = [k for k in a if not k.endswith("_reset_epoch") and k != "email"]
+        for key in keys_present:
+            cap = CAPACITIES.get(key, 100_000)
+            total_capacity += cap
+            try:
+                rem_pct = float(str(a.get(key, "0%")).rstrip("%"))
+            except Exception:
+                rem_pct = 0.0
+            rem_tokens = int(rem_pct / 100 * cap)
+            total_remaining += rem_tokens
+            if quota_fmt == "tokens":
+                a[f"{key}_tokens"] = format_tokens(rem_tokens)
+
+    if total_capacity > 0:
+        pool_avg_pct = round(max(0.0, min(100.0, (total_remaining / total_capacity) * 100.0)), 1)
+    else:
+        acc_pcts = []
+        for a in results:
+            vals = [float(str(v).rstrip("%")) for k, v in a.items() if not k.endswith("_reset_epoch") and k != "email"]
+            if vals:
+                acc_pcts.append(sum(vals) / len(vals))
+        pool_avg_pct = round(max(0.0, min(100.0, sum(acc_pcts) / len(acc_pcts))), 1) if acc_pcts else 0.0
+        total_remaining = int(pool_avg_pct / 100 * count * 100_000)
+
+    pool_avg_tokens = format_tokens(total_remaining)
     pool_display_str = f"{pool_avg_pct}% ({pool_avg_tokens})"
 
     if quota_fmt == "tokens":
         pool_avg_str = pool_avg_tokens
     elif quota_fmt in ("both", "combined"):
-        pool_avg_str = f"{pool_avg_pct}% ({pool_avg_tokens})"
+        pool_avg_str = pool_display_str
     else:
         pool_avg_str = f"{pool_avg_pct}%"
 
