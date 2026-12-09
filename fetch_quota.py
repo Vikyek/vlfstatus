@@ -435,6 +435,33 @@ def compute_pool_summary(results):
 
     pool_display_str = pool_avg_str
 
+    # Track recent token spend delta
+    prev_tokens_path = os.path.expanduser("~/.cache/agy_quota_prev_tokens.txt")
+    recent_spend = None
+    try:
+        prev_rem = None
+        if os.path.exists(prev_tokens_path):
+            with open(prev_tokens_path, "r") as pf:
+                prev_rem = int(pf.read().strip())
+        with open(prev_tokens_path, "w") as pf:
+            pf.write(str(total_remaining))
+
+        if prev_rem is not None and total_remaining < prev_rem:
+            spent = prev_rem - total_remaining
+            recent_spend = {
+                "amount": f"-{format_tokens(spent)}",
+                "model": "Hydrogen",
+                "timestamp": int(time.time())
+            }
+        elif os.path.exists(os.path.expanduser("~/.cache/agy_quota.json")):
+            with open(os.path.expanduser("~/.cache/agy_quota.json"), "r") as jf:
+                old_j = json.load(jf)
+                old_spend = old_j.get("summary", {}).get("recent_spend")
+                if old_spend and int(time.time()) - old_spend.get("timestamp", 0) <= 5:
+                    recent_spend = old_spend
+    except Exception:
+        pass
+
     now = int(time.time())
     min_pool_epoch = 99999999999
     all_buckets = []
@@ -485,6 +512,7 @@ def compute_pool_summary(results):
         "pool_reset_epoch": min_pool_epoch,
         "pool_gain_pct": pool_gain_pct,
         "pool_gain_display": pool_gain_display,
+        "recent_spend": recent_spend,
     }
 
     return {

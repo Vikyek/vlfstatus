@@ -230,6 +230,9 @@ while true; do
 			CACHED_POOL_DISPLAY=$(grep -oP '"pool_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json)
 			CACHED_POOL_RESET=$(grep -oP '"pool_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json)
 			CACHED_POOL_GAIN=$(grep -oP '"pool_gain_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json)
+			CACHED_SPEND_AMT=$(grep -oP '"recent_spend":\s*\{[^}]*"amount":\s*"\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
+			CACHED_SPEND_MODEL=$(grep -oP '"recent_spend":\s*\{[^}]*"model":\s*"\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
+			CACHED_SPEND_TS=$(grep -oP '"recent_spend":\s*\{[^}]*"timestamp":\s*\K[0-9]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
 
 			LAST_NUM_ACCOUNTS=${#G_5H_ARR[@]}
 			LAST_UPDATED=$(grep -m 1 -oP '"last_updated_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json)
@@ -381,7 +384,15 @@ while true; do
 					GAIN_STR=" (in ${POOL_RESET})"
 				fi
 
-				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${POOL_DISPLAY}${GAIN_STR}</span>${REFRESH_TXT}"
+				SPEND_STR=""
+				if [ -n "$CACHED_SPEND_AMT" ] && [ -n "$CACHED_SPEND_TS" ]; then
+					SPEND_AGE=$((NOW - CACHED_SPEND_TS))
+					if [ $SPEND_AGE -le 5 ]; then
+						SPEND_STR=" <span color='$COLOR_BAT_LOW'>[${CACHED_SPEND_AMT} ${CACHED_SPEND_MODEL}]</span>"
+					fi
+				fi
+
+				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${POOL_DISPLAY}${SPEND_STR}${GAIN_STR}</span>${REFRESH_TXT}"
 			fi
 		fi
 	fi
