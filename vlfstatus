@@ -211,10 +211,10 @@ while true; do
 	if command -v agy >/dev/null 2>&1 && [ -f "$HOME"/.cache/agy_quota.json ]; then
 		# ⚡ Bolt Optimization: Cache JSON parsing by tracking file mtime using bash built-in `-nt`.
 		# Avoids executing `stat` and 9 expensive `grep` subprocesses every second.
-		if [ "$HOME"/.cache/agy_quota.json -nt "$HOME"/.cache/agy_quota.marker ] 2>/dev/null || \
-		   [ ! -f "$HOME"/.cache/agy_quota.marker ] || \
+		CURRENT_UPDATED=$(grep -m 1 -oP '"last_updated_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
+		if [ "$CURRENT_UPDATED" != "$LAST_UPDATED" ] || \
 		   [ "$LAST_NUM_ACCOUNTS" -eq 0 ]; then
-			touch "$HOME"/.cache/agy_quota.marker 2>/dev/null || true
+			LAST_UPDATED="$CURRENT_UPDATED"
 
 			G_5H_ARR=($(grep -oP '"gemini_5h": "\K[0-9.]+' "$HOME"/.cache/agy_quota.json))
 			G_WK_ARR=($(grep -oP '"gemini_weekly": "\K[0-9.]+' "$HOME"/.cache/agy_quota.json))
