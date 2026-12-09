@@ -337,6 +337,21 @@ def fetch_quota_from_cpa_pool():
     tot_c_5h = sum(float(a.get("claude_5h", "0%").rstrip("%")) for a in results)
     tot_c_wk = sum(float(a.get("claude_weekly", "0%").rstrip("%")) for a in results)
 
+    total_metrics_count = count * 2 if count > 0 else 1
+    tot_sum = tot_g_5h + tot_c_5h
+    pool_avg_pct = round(tot_sum / total_metrics_count, 1)
+
+    now = int(time.time())
+    min_pool_epoch = 99999999999
+    for a in results:
+        for k in a:
+            if k.endswith("_reset_epoch"):
+                ep = a.get(k, 0)
+                if ep and ep > now and ep < min_pool_epoch:
+                    min_pool_epoch = ep
+    if min_pool_epoch == 99999999999:
+        min_pool_epoch = 0
+
     summary_data = {
         "total_accounts": count,
         "active_gemini_accounts": sum(1 for a in results if float(a.get("gemini_5h", "0%").rstrip("%")) > 0 or float(a.get("gemini_weekly", "0%").rstrip("%")) > 0),
@@ -347,6 +362,8 @@ def fetch_quota_from_cpa_pool():
         "total_claude_weekly_pct": round(tot_c_wk, 1),
         "avg_gemini_5h_pct": round(tot_g_5h / count, 1) if count else 0.0,
         "avg_claude_5h_pct": round(tot_c_5h / count, 1) if count else 0.0,
+        "pool_pct": pool_avg_pct,
+        "pool_reset_epoch": min_pool_epoch,
     }
 
     return {
@@ -450,14 +467,23 @@ def run_fetch_cycle(out_path):
     # 2. Fallback: fetch via native agy CLI
     acc_output = fetch_quota_from_agy_cli()
     if acc_output:
+        g_val = float(acc_output.get("gemini_5h", "0%").rstrip("%"))
+        c_val = float(acc_output.get("claude_5h", "0%").rstrip("%"))
+        pool_val = round((g_val + c_val) / 2, 1)
+        pool_rst = max(acc_output.get("gemini_5h_reset_epoch", 0), acc_output.get("claude_5h_reset_epoch", 0))
+        acc_output["pool_pct"] = pool_val
+        acc_output["pool_reset_epoch"] = pool_rst
+
         output = {
             "accounts": [acc_output],
             "summary": {
                 "total_accounts": 1,
-                "active_gemini_accounts": 1 if float(acc_output.get("gemini_5h", "0%").rstrip("%")) > 0 else 0,
-                "active_claude_accounts": 1 if float(acc_output.get("claude_5h", "0%").rstrip("%")) > 0 else 0,
-                "total_gemini_5h_pct": float(acc_output.get("gemini_5h", "0%").rstrip("%")),
-                "total_claude_5h_pct": float(acc_output.get("claude_5h", "0%").rstrip("%")),
+                "active_gemini_accounts": 1 if g_val > 0 else 0,
+                "active_claude_accounts": 1 if c_val > 0 else 0,
+                "total_gemini_5h_pct": g_val,
+                "total_claude_5h_pct": c_val,
+                "pool_pct": pool_val,
+                "pool_reset_epoch": pool_rst,
             },
             "last_updated_epoch": int(time.time())
         }
@@ -491,11 +517,9 @@ def main():
         if data:
             num_acc = len(data.get("accounts", []))
             summary = data.get("summary", {})
-            g_tot = summary.get("total_gemini_5h_pct", summary.get("total_gemini_weekly_pct", 0))
-            c_tot = summary.get("total_claude_5h_pct", summary.get("total_claude_weekly_pct", 0))
+            pool_pct = summary.get("pool_pct", summary.get("total_gemini_5h_pct", 0))
             print(f"{C_SUCCESS}✔{C_RESET} Fetched quota for {C_BOLD}{num_acc}{C_RESET} account(s) from CPA pool")
-            print(f"  {C_INFO}•{C_RESET} Gemini Quota: {C_BOLD}{g_tot}%{C_RESET}")
-            print(f"  {C_INFO}•{C_RESET} Claude Quota: {C_BOLD}{c_tot}%{C_RESET}")
+            print(f"  {C_INFO}•{C_RESET} Unified Pool Quota: {C_BOLD}{pool_pct}%{C_RESET}")
             print(f"  {C_DIM}↳ Cache written to {out_path}{C_RESET}")
             sys.exit(0)
         else:

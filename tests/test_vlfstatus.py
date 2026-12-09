@@ -83,5 +83,13 @@ class TestVlfstatus(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertIn('--once', res.stdout)
 
+    def test_pooled_quota_display_mode(self):
+        """Verify vlfstatus script uses single unified quota summary icon (󱚝) in pooled mode."""
+        script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../vlfstatus'))
+        with open(script_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        self.assertIn('󱚝', content)
+        self.assertIn('POOL_RESET', content)
+
 if __name__ == '__main__':
     unittest.main()

@@ -357,10 +357,10 @@ while true; do
 				done
 				QUOTA_TEXT="$QUOTA_TEXT${REFRESH_TXT}"
 			else
-				# Combined or sum mode
-				# ⚡ Bolt Optimization: Batch awk floating-point math evaluation outside the high-frequency loop by caching.
-				MIN_G_EPOCH=99999999999
-				MIN_C_EPOCH=99999999999
+				# Pooled quota mode (pooled, sum, combine, or average): display ONE single summarical quota value
+				MIN_POOL_EPOCH=99999999999
+				TOTAL_POOL_EXPR="0"
+				COUNT_POOL=0
 
 				for ((i=0; i<$LAST_NUM_ACCOUNTS; i++)); do
 					G_5H="${G_5H_ARR[$i]}"
@@ -382,31 +382,37 @@ while true; do
 						C_EPOCH="${C_5H_EPOCH_ARR[$i]:-${C_WK_EPOCH_ARR[$i]}}"
 					fi
 
-					# Only consider future epochs > NOW
-					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt "$NOW" ] && [ "$G_EPOCH" -lt "$MIN_G_EPOCH" ]; then
-						MIN_G_EPOCH=$G_EPOCH
+					G5H="${G_5H:-$G_WK}"
+					C5H="${C_5H:-$C_WK}"
+
+					TOTAL_POOL_EXPR="$TOTAL_POOL_EXPR + ${G5H:-0} + ${C5H:-0}"
+					COUNT_POOL=$((COUNT_POOL + 2))
+
+					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt "$NOW" ] && [ "$G_EPOCH" -lt "$MIN_POOL_EPOCH" ]; then
+						MIN_POOL_EPOCH=$G_EPOCH
 					fi
-					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt "$NOW" ] && [ "$C_EPOCH" -lt "$MIN_C_EPOCH" ]; then
-						MIN_C_EPOCH=$C_EPOCH
+					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt "$NOW" ] && [ "$C_EPOCH" -lt "$MIN_POOL_EPOCH" ]; then
+						MIN_POOL_EPOCH=$C_EPOCH
 					fi
 				done
 
-				TOTAL_G=$CACHED_TOTAL_G
-				TOTAL_C=$CACHED_TOTAL_C
-
-				G_RESET="N/A"
-				if [ "$MIN_G_EPOCH" -ne 99999999999 ]; then
-					format_reset_time $((MIN_G_EPOCH - NOW))
-					G_RESET="$FORMATTED_RESET_TIME"
+				if [ "$COUNT_POOL" -gt 0 ]; then
+					if [ "${MULTI_ACCOUNT_MODE:-pooled}" = "sum" ]; then
+						TOTAL_POOL=$(awk -v expr="$TOTAL_POOL_EXPR" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+					else
+						TOTAL_POOL=$(awk -v expr="$TOTAL_POOL_EXPR" -v count="$COUNT_POOL" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
+					fi
+				else
+					TOTAL_POOL="0"
 				fi
 
-				C_RESET="N/A"
-				if [ "$MIN_C_EPOCH" -ne 99999999999 ]; then
-					format_reset_time $((MIN_C_EPOCH - NOW))
-					C_RESET="$FORMATTED_RESET_TIME"
+				POOL_RESET="N/A"
+				if [ "$MIN_POOL_EPOCH" -ne 99999999999 ]; then
+					format_reset_time $((MIN_POOL_EPOCH - NOW))
+					POOL_RESET="$FORMATTED_RESET_TIME"
 				fi
 
-				QUOTA_TEXT=" <span color='$COLOR_WIFI'> </span><span color='$COLOR_TEXT'>${TOTAL_G}%</span><span color='$COLOR_SEP'> ${G_RESET}</span> <span color='$COLOR_WIFI'> </span><span color='$COLOR_TEXT'>${TOTAL_C}%</span><span color='$COLOR_SEP'> ${C_RESET}</span>${REFRESH_TXT}"
+				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${TOTAL_POOL}%</span><span color='$COLOR_SEP'> ${POOL_RESET}</span>${REFRESH_TXT}"
 			fi
 		fi
 	fi
