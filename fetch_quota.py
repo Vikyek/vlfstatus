@@ -355,7 +355,7 @@ def get_quota_format():
                         return line.split("=", 1)[1].strip("\"'")
         except Exception:
             pass
-    return "percentage"
+    return "both"
 
 def compute_pool_summary(results):
     if not results:
@@ -399,26 +399,53 @@ def compute_pool_summary(results):
 
     pool_avg_pct = round(max(0.0, min(100.0, raw_pool_avg)), 1)
     
-    # If tokens, pool display should be formatted tokens as well
+    total_limit = count * STD_LIMITS.get("5h", 100_000)
+    pool_avg_tokens = format_tokens(int(pool_avg_pct / 100 * total_limit))
+    pool_display_str = f"{pool_avg_pct}% ({pool_avg_tokens})"
+
     if quota_fmt == "tokens":
-        # Estimate pool tokens across all accounts
-        # total estimated tokens / count if using average or sum if using total
-        # The display just needs a string. Let's provide a 'pool_tokens_display' field
-        pool_avg_tokens = format_tokens(int(pool_avg_pct / 100 * STD_LIMITS.get("5h", 100_000)))
         pool_avg_str = pool_avg_tokens
+    elif quota_fmt in ("both", "combined"):
+        pool_avg_str = f"{pool_avg_pct}% ({pool_avg_tokens})"
     else:
         pool_avg_str = f"{pool_avg_pct}%"
 
+    pool_display_str = pool_avg_str
+
     now = int(time.time())
     min_pool_epoch = 99999999999
+    all_buckets = []
     for a in results:
         for k in a:
             if k.endswith("_reset_epoch"):
                 ep = a.get(k, 0)
+                prefix_window = k[:-len("_reset_epoch")]
+                pct_str = a.get(prefix_window, "0%")
+                try:
+                    pct = float(str(pct_str).rstrip("%"))
+                except Exception:
+                    pct = 0.0
+                gain = max(0.0, 100.0 - pct)
+                all_buckets.append({
+                    "pct": pct,
+                    "gain": gain,
+                    "reset_epoch": ep
+                })
                 if ep and ep > now and ep < min_pool_epoch:
                     min_pool_epoch = ep
     if min_pool_epoch == 99999999999:
         min_pool_epoch = 0
+
+    total_buckets = len(all_buckets)
+    pool_gain_pct = 0.0
+    if total_buckets > 0 and min_pool_epoch > 0:
+        matching_gains = sum(
+            b["gain"] for b in all_buckets 
+            if b["reset_epoch"] > now and abs(b["reset_epoch"] - min_pool_epoch) <= 60
+        )
+        pool_gain_pct = round(matching_gains / total_buckets, 1)
+
+    pool_gain_display = f"+{pool_gain_pct}%"
 
     summary_data = {
         "total_accounts": count,
@@ -431,8 +458,10 @@ def compute_pool_summary(results):
         "avg_gemini_5h_pct": round(tot_g_5h / count, 1) if count else 0.0,
         "avg_claude_5h_pct": round(tot_c_5h / count, 1) if count else 0.0,
         "pool_pct": pool_avg_pct,
-        "pool_display": pool_avg_str,
+        "pool_display": pool_display_str,
         "pool_reset_epoch": min_pool_epoch,
+        "pool_gain_pct": pool_gain_pct,
+        "pool_gain_display": pool_gain_display,
     }
 
     return {
@@ -540,8 +569,17 @@ def run_fetch_cycle(out_path):
         c_val = float(acc_output.get("claude_5h", "0%").rstrip("%"))
         pool_val = round((g_val + c_val) / 2, 1)
         pool_rst = max(acc_output.get("gemini_5h_reset_epoch", 0), acc_output.get("claude_5h_reset_epoch", 0))
+        quota_fmt = get_quota_format()
+        pool_tokens = format_tokens(int(pool_val / 100 * 100_000))
+        if quota_fmt == "tokens":
+            pool_display_str = pool_tokens
+        elif quota_fmt in ("both", "combined"):
+            pool_display_str = f"{pool_val}% ({pool_tokens})"
+        else:
+            pool_display_str = f"{pool_val}%"
         acc_output["pool_pct"] = pool_val
         acc_output["pool_reset_epoch"] = pool_rst
+        acc_output["pool_display"] = pool_display_str
 
         output = {
             "accounts": [acc_output],
@@ -552,6 +590,7 @@ def run_fetch_cycle(out_path):
                 "total_gemini_5h_pct": g_val,
                 "total_claude_5h_pct": c_val,
                 "pool_pct": pool_val,
+                "pool_display": pool_display_str,
                 "pool_reset_epoch": pool_rst,
             },
             "last_updated_epoch": int(time.time())

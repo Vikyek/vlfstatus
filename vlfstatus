@@ -107,7 +107,7 @@ while true; do
 				while IFS='=' read -r key val || [ -n "$key" ]; do
 					[[ -z "$key" || "$key" == \#* ]] && continue
 					key="${key//[[:space:]]/}"
-					if [[ "$key" =~ ^(COLOR_[a-zA-Z0-9_]+|MULTI_ACCOUNT_MODE|WIFI_INTERFACE)$ ]]; then
+					if [[ "$key" =~ ^(COLOR_[a-zA-Z0-9_]+|MULTI_ACCOUNT_MODE|WIFI_INTERFACE|QUOTA_FORMAT|VLFSTATUS_QUOTA_FORMAT)$ ]]; then
 						val="${val%\"}"
 						val="${val#\"}"
 						val="${val%\'}"
@@ -225,6 +225,11 @@ while true; do
 			G_WK_EPOCH_ARR=($(grep -oP '"gemini_weekly_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json))
 			C_5H_EPOCH_ARR=($(grep -oP '"claude_5h_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json))
 			C_WK_EPOCH_ARR=($(grep -oP '"claude_weekly_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json))
+
+			CACHED_POOL_PCT=$(grep -oP '"pool_pct": \K[0-9.]+' "$HOME"/.cache/agy_quota.json)
+			CACHED_POOL_DISPLAY=$(grep -oP '"pool_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json)
+			CACHED_POOL_RESET=$(grep -oP '"pool_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json)
+			CACHED_POOL_GAIN=$(grep -oP '"pool_gain_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json)
 
 			LAST_NUM_ACCOUNTS=${#G_5H_ARR[@]}
 			LAST_UPDATED=$(grep -m 1 -oP '"last_updated_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json)
@@ -357,62 +362,26 @@ while true; do
 				done
 				QUOTA_TEXT="$QUOTA_TEXT${REFRESH_TXT}"
 			else
-				# Pooled quota mode (pooled, sum, combine, or average): display ONE single summarical quota value
-				MIN_POOL_EPOCH=99999999999
-				TOTAL_POOL_EXPR="0"; COUNT_POOL_ITEMS=0
-				COUNT_POOL=0
-
-				for ((i=0; i<$LAST_NUM_ACCOUNTS; i++)); do
-					G_5H="${G_5H_ARR[$i]}"
-					G_WK="${G_WK_ARR[$i]}"
-					C_5H="${C_5H_ARR[$i]}"
-					C_WK="${C_WK_ARR[$i]}"
-
-					G_WK_INT=${G_WK%.*}
-					if [ -n "$G_WK" ] && [ -n "$G_WK_INT" ] && [ "$G_WK_INT" -eq 0 ] && [ "$G_5H" != "0" ] && [ "$G_5H" != "0.0" ]; then
-						G_EPOCH="${G_WK_EPOCH_ARR[$i]}"
-					else
-						G_EPOCH="${G_5H_EPOCH_ARR[$i]:-${G_WK_EPOCH_ARR[$i]}}"
-					fi
-
-					C_WK_INT=${C_WK%.*}
-					if [ -n "$C_WK" ] && [ -n "$C_WK_INT" ] && [ "$C_WK_INT" -eq 0 ] && [ "$C_5H" != "0" ] && [ "$C_5H" != "0.0" ]; then
-						C_EPOCH="${C_WK_EPOCH_ARR[$i]}"
-					else
-						C_EPOCH="${C_5H_EPOCH_ARR[$i]:-${C_WK_EPOCH_ARR[$i]}}"
-					fi
-
-					G5H="${G_5H:-$G_WK}"
-					C5H="${C_5H:-$C_WK}"
-
-					TOTAL_POOL_EXPR="$TOTAL_POOL_EXPR + ${G5H:-0} + ${C5H:-0}"; COUNT_POOL_ITEMS=$((COUNT_POOL_ITEMS + 2))
-					COUNT_POOL=$((COUNT_POOL + 2))
-
-					if [ -n "$G_EPOCH" ] && [ "$G_EPOCH" -gt "$NOW" ] && [ "$G_EPOCH" -lt "$MIN_POOL_EPOCH" ]; then
-						MIN_POOL_EPOCH=$G_EPOCH
-					fi
-					if [ -n "$C_EPOCH" ] && [ "$C_EPOCH" -gt "$NOW" ] && [ "$C_EPOCH" -lt "$MIN_POOL_EPOCH" ]; then
-						MIN_POOL_EPOCH=$C_EPOCH
-					fi
-				done
-
-				if [ "$COUNT_POOL" -gt 0 ]; then
-					if [ "${MULTI_ACCOUNT_MODE:-pooled}" = "sum" ]; then
-						TOTAL_POOL=$(awk -v expr="$TOTAL_POOL_EXPR" -v count="$COUNT_POOL" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val > 100) val = 100; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
-					else
-						TOTAL_POOL=$(awk -v expr="$TOTAL_POOL_EXPR" -v count="$COUNT_POOL" 'BEGIN { val = 0; split(expr, parts, "+"); for (i in parts) { val += parts[i] }; val = val / count; if (val == int(val)) printf "%d", val; else printf "%.1f", val}')
-					fi
-				else
-					TOTAL_POOL="0"
-				fi
+				# Pooled quota mode (pooled, sum, combine, or average): display pool value according to QUOTA_FORMAT
+				TOTAL_POOL="${CACHED_POOL_PCT:-0}"
+				POOL_DISPLAY="${CACHED_POOL_DISPLAY:-${TOTAL_POOL}%}"
+				MIN_POOL_EPOCH="${CACHED_POOL_RESET:-99999999999}"
+				CACHED_POOL_GAIN="${CACHED_POOL_GAIN:-}"
 
 				POOL_RESET="N/A"
-				if [ "$MIN_POOL_EPOCH" -ne 99999999999 ]; then
+				if [ "$MIN_POOL_EPOCH" -ne 99999999999 ] && [ "$MIN_POOL_EPOCH" -gt 0 ]; then
 					format_reset_time $((MIN_POOL_EPOCH - NOW))
 					POOL_RESET="$FORMATTED_RESET_TIME"
 				fi
 
-				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${TOTAL_POOL}%</span><span color='$COLOR_SEP'> ${POOL_RESET}</span>${REFRESH_TXT}"
+				GAIN_STR=""
+				if [ -n "$CACHED_POOL_GAIN" ] && [ "$CACHED_POOL_GAIN" != "+0.0%" ]; then
+					GAIN_STR=" (${CACHED_POOL_GAIN} in ${POOL_RESET})"
+				elif [ "$MIN_POOL_EPOCH" -ne 99999999999 ] && [ "$MIN_POOL_EPOCH" -gt 0 ]; then
+					GAIN_STR=" (in ${POOL_RESET})"
+				fi
+
+				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${POOL_DISPLAY}${GAIN_STR}</span>${REFRESH_TXT}"
 			fi
 		fi
 	fi

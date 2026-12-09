@@ -103,5 +103,22 @@ class TestVlfstatus(unittest.TestCase):
         summary = fetch_quota.compute_pool_summary(mock_results)
         self.assertEqual(summary['summary']['pool_pct'], 100.0)
 
+    def test_compute_pool_summary_gain(self):
+        """Verify compute_pool_summary calculates pool_gain_pct correctly."""
+        now = int(sys.modules['time'].time()) if 'time' in sys.modules else 1000000
+        mock_results = [
+            {"gemini_5h": "50%", "gemini_5h_reset_epoch": now + 3600, "claude_5h": "80%", "claude_5h_reset_epoch": now + 3600},
+            {"gemini_5h": "70%", "gemini_5h_reset_epoch": now + 7200, "claude_5h": "90%", "claude_5h_reset_epoch": now + 7200}
+        ]
+        summary = fetch_quota.compute_pool_summary(mock_results)
+        self.assertIn('pool_gain_pct', summary['summary'])
+        self.assertIn('pool_gain_display', summary['summary'])
+        self.assertEqual(summary['summary']['pool_reset_epoch'], now + 3600)
+        # Earliest reset epoch is now + 3600. Buckets resetting at now + 3600 are:
+        # bucket 1 gemini: gain = 50 (reset now+3600)
+        # bucket 1 claude: gain = 20 (reset now+3600)
+        # total gain = 70 across 4 total buckets -> 70 / 4 = 17.5%
+        self.assertEqual(summary['summary']['pool_gain_pct'], 17.5)
+
 if __name__ == '__main__':
     unittest.main()
