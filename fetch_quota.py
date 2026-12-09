@@ -330,16 +330,84 @@ def fetch_quota_from_cpa_pool():
     if not results:
         return None
 
+    return compute_pool_summary(results)
+
+def format_tokens(n):
+    if n >= 1_000_000:
+        val = n / 1_000_000
+        return f"{val:.1f}M".replace(".0", "")
+    elif n >= 1_000:
+        val = n / 1_000
+        return f"{val:.1f}k".replace(".0", "")
+    else:
+        return str(int(n))
+
+def get_quota_format():
+    val = os.environ.get("VLFSTATUS_QUOTA_FORMAT") or os.environ.get("QUOTA_FORMAT")
+    if val:
+        return val
+    config_path = os.path.expanduser("~/.config/vlfstatus/config")
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, "r") as f:
+                for line in f:
+                    if line.startswith("QUOTA_FORMAT="):
+                        return line.split("=", 1)[1].strip("\"'")
+        except Exception:
+            pass
+    return "percentage"
+
+def compute_pool_summary(results):
+    if not results:
+        return None
+
+    quota_fmt = get_quota_format()
     # Compute summarical pool metrics
     count = len(results)
+    
+    # Standard limits for estimation if API doesn't provide them
+    # Note: 5h limit is approx 100k, weekly limit is approx 1M
+    STD_LIMITS = {"5h": 100_000, "weekly": 1_000_000}
+
+    for a in results:
+        for prefix in ("gemini", "claude"):
+            for window in ("5h", "weekly"):
+                key = f"{prefix}_{window}"
+                if key in a:
+                    rem_pct = float(a.get(key, "0%").rstrip("%"))
+                    # If QUOTA_FORMAT is tokens, estimate tokens
+                    if quota_fmt == "tokens":
+                        limit = STD_LIMITS.get(window, 100_000)
+                        a[f"{key}_tokens"] = format_tokens(int(rem_pct / 100 * limit))
+
     tot_g_5h = sum(float(a.get("gemini_5h", "0%").rstrip("%")) for a in results)
     tot_g_wk = sum(float(a.get("gemini_weekly", "0%").rstrip("%")) for a in results)
     tot_c_5h = sum(float(a.get("claude_5h", "0%").rstrip("%")) for a in results)
     tot_c_wk = sum(float(a.get("claude_weekly", "0%").rstrip("%")) for a in results)
 
-    total_metrics_count = count * 2 if count > 0 else 1
-    tot_sum = tot_g_5h + tot_c_5h
-    pool_avg_pct = round(tot_sum / total_metrics_count, 1)
+    account_averages = []
+    for a in results:
+        g_val = float(a.get("gemini_5h", "0%").rstrip("%"))
+        c_val = float(a.get("claude_5h", "0%").rstrip("%"))
+        acc_avg = (g_val + c_val) / 2.0
+        account_averages.append(acc_avg)
+
+    if count > 0:
+        raw_pool_avg = sum(account_averages) / count
+    else:
+        raw_pool_avg = 0.0
+
+    pool_avg_pct = round(max(0.0, min(100.0, raw_pool_avg)), 1)
+    
+    # If tokens, pool display should be formatted tokens as well
+    if quota_fmt == "tokens":
+        # Estimate pool tokens across all accounts
+        # total estimated tokens / count if using average or sum if using total
+        # The display just needs a string. Let's provide a 'pool_tokens_display' field
+        pool_avg_tokens = format_tokens(int(pool_avg_pct / 100 * STD_LIMITS.get("5h", 100_000)))
+        pool_avg_str = pool_avg_tokens
+    else:
+        pool_avg_str = f"{pool_avg_pct}%"
 
     now = int(time.time())
     min_pool_epoch = 99999999999
@@ -363,6 +431,7 @@ def fetch_quota_from_cpa_pool():
         "avg_gemini_5h_pct": round(tot_g_5h / count, 1) if count else 0.0,
         "avg_claude_5h_pct": round(tot_c_5h / count, 1) if count else 0.0,
         "pool_pct": pool_avg_pct,
+        "pool_display": pool_avg_str,
         "pool_reset_epoch": min_pool_epoch,
     }
 

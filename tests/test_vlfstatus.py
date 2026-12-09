@@ -91,5 +91,17 @@ class TestVlfstatus(unittest.TestCase):
         self.assertIn('󱚝', content)
         self.assertIn('POOL_RESET', content)
 
+    def test_compute_pool_summary_bounding(self):
+        """Verify compute_pool_summary calculates average correctly and bounds to [0, 100]."""
+        mock_results = [
+            {"gemini_5h": "152%", "claude_5h": "152%"},
+            {"gemini_5h": "152%", "claude_5h": "152%"},
+            {"gemini_5h": "152%", "claude_5h": "152%"},
+            {"gemini_5h": "152%", "claude_5h": "152%"},
+            {"gemini_5h": "152%", "claude_5h": "152%"}
+        ]
+        summary = fetch_quota.compute_pool_summary(mock_results)
+        self.assertEqual(summary['summary']['pool_pct'], 100.0)
+
 if __name__ == '__main__':
     unittest.main()
