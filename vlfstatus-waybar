@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Streams vlfstatus i3bar JSON protocol output as Waybar custom module JSON."""
+import json
+import subprocess
+import sys
+
+proc = subprocess.Popen(
+    ["/home/v/.local/bin/vlfstatus"],
+    stdout=subprocess.PIPE,
+    text=True,
+    bufsize=1,
+)
+
+for raw in proc.stdout:
+    line = raw.strip().lstrip(",")
+    if not line or line.startswith('{"version"') or line == "[":
+        continue
+    try:
+        blocks = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if not isinstance(blocks, list):
+        continue
+    parts = []
+    for b in blocks:
+        txt = b.get("full_text", "")
+        if not txt:
+            continue
+        color = b.get("color")
+        if color and "<span" not in txt:
+            parts.append(f'<span color="{color}">{txt}</span>')
+        else:
+            parts.append(txt)
+    out = {"text": "  |  ".join(parts)}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
