@@ -70,9 +70,11 @@ echo "[]"
 
 LAST_NUM_ACCOUNTS=0
 LAST_UPDATED=""
+CACHED_QUOTA_SOURCE=""
 APP_INDICATORS=""
 BASE_APP_INDICATORS=""
 ICECCD_ACTIVE=0
+ECPA_RUNNING=0
 TICK=0
 LAST_CFG_STATE=""
 
@@ -207,7 +209,22 @@ while true; do
 		COLOR_BAT=$COLOR_BAT_LOW
 	fi
 
+	if (( TICK % 5 == 1 )); then
+		if pgrep -x EasyCLIProxyAPI >/dev/null 2>&1 || pgrep -x cli-proxy-api >/dev/null 2>&1 || pgrep -x ecpa >/dev/null 2>&1; then
+			ECPA_RUNNING=1
+		else
+			ECPA_RUNNING=0
+		fi
+	fi
+
 	QUOTA_TEXT=""
+	if [ ! -f "$HOME"/.cache/agy_quota.json ]; then
+		LAST_NUM_ACCOUNTS=0
+		LAST_UPDATED=""
+		CACHED_QUOTA_SOURCE=""
+		CACHED_POOL_PCT=""
+		CACHED_POOL_DISPLAY=""
+	fi
 	if command -v agy >/dev/null 2>&1 && [ -f "$HOME"/.cache/agy_quota.json ]; then
 		# ⚡ Bolt Optimization: Cache JSON parsing by tracking file mtime using bash built-in `-nt`.
 		# Avoids executing `stat` and 9 expensive `grep` subprocesses every second.
@@ -216,6 +233,7 @@ while true; do
 		   [ "$LAST_NUM_ACCOUNTS" -eq 0 ]; then
 			LAST_UPDATED="$CURRENT_UPDATED"
 
+			CACHED_QUOTA_SOURCE=$(grep -m 1 -oP '"source": "\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
 			G_5H_ARR=($(grep -oP '"gemini_5h": "\K[0-9.]+' "$HOME"/.cache/agy_quota.json))
 			G_WK_ARR=($(grep -oP '"gemini_weekly": "\K[0-9.]+' "$HOME"/.cache/agy_quota.json))
 			C_5H_ARR=($(grep -oP '"claude_5h": "\K[0-9.]+' "$HOME"/.cache/agy_quota.json))
@@ -226,10 +244,10 @@ while true; do
 			C_5H_EPOCH_ARR=($(grep -oP '"claude_5h_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json))
 			C_WK_EPOCH_ARR=($(grep -oP '"claude_weekly_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json))
 
-			CACHED_POOL_PCT=$(grep -oP '"pool_pct": \K[0-9.]+' "$HOME"/.cache/agy_quota.json)
-			CACHED_POOL_DISPLAY=$(grep -oP '"pool_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json)
-			CACHED_POOL_RESET=$(grep -oP '"pool_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json)
-			CACHED_POOL_GAIN=$(grep -oP '"pool_gain_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json)
+			CACHED_POOL_PCT=$(grep -oP '"pool_pct": \K[0-9.]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
+			CACHED_POOL_DISPLAY=$(grep -oP '"pool_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
+			CACHED_POOL_RESET=$(grep -oP '"pool_reset_epoch": \K[0-9]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
+			CACHED_POOL_GAIN=$(grep -oP '"pool_gain_display": "\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
 			CACHED_SPEND_AMT=$(grep -oP '"recent_spend":\s*\{[^}]*"amount":\s*"\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
 			CACHED_SPEND_MODEL=$(grep -oP '"recent_spend":\s*\{[^}]*"model":\s*"\K[^"]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
 			CACHED_SPEND_TS=$(grep -oP '"recent_spend":\s*\{[^}]*"timestamp":\s*\K[0-9]+' "$HOME"/.cache/agy_quota.json 2>/dev/null)
@@ -323,8 +341,41 @@ while true; do
 				fi
 			}
 
-			if [ "$MULTI_ACCOUNT_MODE" = "separate" ]; then
-				for ((i=0; i<$LAST_NUM_ACCOUNTS; i++)); do
+			if [ "$ECPA_RUNNING" -eq 1 ] && [ "$MULTI_ACCOUNT_MODE" != "separate" ] && [ "$CACHED_QUOTA_SOURCE" != "agy_cli" ] && { [ -n "$CACHED_POOL_PCT" ] || [ -n "$CACHED_POOL_DISPLAY" ]; }; then
+				# Pooled quota mode (pooled, sum, combine, or average): display pool value only while ecpa is running
+				TOTAL_POOL="${CACHED_POOL_PCT:-0}"
+				POOL_DISPLAY="${CACHED_POOL_DISPLAY:-${TOTAL_POOL}%}"
+				MIN_POOL_EPOCH="${CACHED_POOL_RESET:-99999999999}"
+				CACHED_POOL_GAIN="${CACHED_POOL_GAIN:-}"
+
+				POOL_RESET="N/A"
+				if [ "$MIN_POOL_EPOCH" -ne 99999999999 ] && [ "$MIN_POOL_EPOCH" -gt 0 ]; then
+					format_reset_time $((MIN_POOL_EPOCH - NOW))
+					POOL_RESET="$FORMATTED_RESET_TIME"
+				fi
+
+				GAIN_STR=""
+				if [ -n "$CACHED_POOL_GAIN" ] && [ "$CACHED_POOL_GAIN" != "+0.0%" ]; then
+					GAIN_STR=" (${CACHED_POOL_GAIN} in ${POOL_RESET})"
+				elif [ "$MIN_POOL_EPOCH" -ne 99999999999 ] && [ "$MIN_POOL_EPOCH" -gt 0 ]; then
+					GAIN_STR=" (in ${POOL_RESET})"
+				fi
+
+				SPEND_STR=""
+				if [ -n "$CACHED_SPEND_AMT" ] && [ -n "$CACHED_SPEND_TS" ]; then
+					SPEND_AGE=$((NOW - CACHED_SPEND_TS))
+					if [ $SPEND_AGE -le 5 ]; then
+						SPEND_STR=" <span color='$COLOR_BAT_LOW'>[${CACHED_SPEND_AMT} ${CACHED_SPEND_MODEL}]</span>"
+					fi
+				fi
+
+				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${POOL_DISPLAY}${SPEND_STR}${GAIN_STR}</span>${REFRESH_TXT}"
+			elif [ "$LAST_NUM_ACCOUNTS" -gt 0 ]; then
+				DISPLAY_ACCOUNTS="$LAST_NUM_ACCOUNTS"
+				if [ "$ECPA_RUNNING" -eq 0 ]; then
+					DISPLAY_ACCOUNTS=1
+				fi
+				for ((i=0; i<$DISPLAY_ACCOUNTS; i++)); do
 					G_5H="${G_5H_ARR[$i]}"
 					G_WK="${G_WK_ARR[$i]}"
 					C_5H="${C_5H_ARR[$i]}"
@@ -364,35 +415,6 @@ while true; do
 					QUOTA_TEXT="$QUOTA_TEXT <span color='$COLOR_WIFI'> </span><span color='$COLOR_TEXT'>${G5H}%</span><span color='$COLOR_SEP'> ${G_RESET}</span> <span color='$COLOR_WIFI'> </span><span color='$COLOR_TEXT'>${C5H}%</span><span color='$COLOR_SEP'> ${C_RESET}</span>"
 				done
 				QUOTA_TEXT="$QUOTA_TEXT${REFRESH_TXT}"
-			else
-				# Pooled quota mode (pooled, sum, combine, or average): display pool value according to QUOTA_FORMAT
-				TOTAL_POOL="${CACHED_POOL_PCT:-0}"
-				POOL_DISPLAY="${CACHED_POOL_DISPLAY:-${TOTAL_POOL}%}"
-				MIN_POOL_EPOCH="${CACHED_POOL_RESET:-99999999999}"
-				CACHED_POOL_GAIN="${CACHED_POOL_GAIN:-}"
-
-				POOL_RESET="N/A"
-				if [ "$MIN_POOL_EPOCH" -ne 99999999999 ] && [ "$MIN_POOL_EPOCH" -gt 0 ]; then
-					format_reset_time $((MIN_POOL_EPOCH - NOW))
-					POOL_RESET="$FORMATTED_RESET_TIME"
-				fi
-
-				GAIN_STR=""
-				if [ -n "$CACHED_POOL_GAIN" ] && [ "$CACHED_POOL_GAIN" != "+0.0%" ]; then
-					GAIN_STR=" (${CACHED_POOL_GAIN} in ${POOL_RESET})"
-				elif [ "$MIN_POOL_EPOCH" -ne 99999999999 ] && [ "$MIN_POOL_EPOCH" -gt 0 ]; then
-					GAIN_STR=" (in ${POOL_RESET})"
-				fi
-
-				SPEND_STR=""
-				if [ -n "$CACHED_SPEND_AMT" ] && [ -n "$CACHED_SPEND_TS" ]; then
-					SPEND_AGE=$((NOW - CACHED_SPEND_TS))
-					if [ $SPEND_AGE -le 5 ]; then
-						SPEND_STR=" <span color='$COLOR_BAT_LOW'>[${CACHED_SPEND_AMT} ${CACHED_SPEND_MODEL}]</span>"
-					fi
-				fi
-
-				QUOTA_TEXT=" <span color='$COLOR_WIFI'>󱚝 </span><span color='$COLOR_TEXT'>${POOL_DISPLAY}${SPEND_STR}${GAIN_STR}</span>${REFRESH_TXT}"
 			fi
 		fi
 	fi

@@ -164,6 +164,24 @@ def fetch_quota_summary(token, project_id=None):
             return fetch_quota_summary(token, project_id="aicode-consumers")
         raise
 
+def is_ecpa_running():
+    """Return True if EasyCLIProxyAPI (ecpa) or cli-proxy-api is currently running."""
+    target_comms = {"EasyCLIProxyAPI", "cli-proxy-api", "ecpa"}
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            comm_path = os.path.join(entry.path, "comm")
+            try:
+                with open(comm_path, "r", encoding="utf-8", errors="ignore") as f:
+                    if f.read().strip() in target_comms:
+                        return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
 def get_cpa_pool_accounts():
     """
     Discovers all CPA pool accounts from:
@@ -516,6 +534,7 @@ def compute_pool_summary(results):
     }
 
     return {
+        "source": "cpa_pool",
         "accounts": results,
         "summary": summary_data,
         "last_updated_epoch": int(time.time())
@@ -534,7 +553,7 @@ def fetch_quota_from_agy_cli():
             executable=agy_path,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=45,
             env=safe_env
         )
         if res.returncode != 0 or not res.stdout.strip():
@@ -607,32 +626,23 @@ def run_fetch_cycle(out_path):
         except Exception:
             pass
 
-    # 1. Primary: fetch multi-account quota from CPA pool
-    pool_output = fetch_quota_from_cpa_pool()
-    if pool_output and pool_output.get("accounts"):
-        write_output_json(out_path, pool_output)
-        return pool_output
+    ecpa_running = is_ecpa_running()
+
+    # 1. Primary: fetch multi-account quota from CPA pool (only when ecpa is running)
+    if ecpa_running:
+        pool_output = fetch_quota_from_cpa_pool()
+        if pool_output and pool_output.get("accounts"):
+            pool_output.setdefault("source", "cpa_pool")
+            write_output_json(out_path, pool_output)
+            return pool_output
 
     # 2. Fallback: fetch via native agy CLI
     acc_output = fetch_quota_from_agy_cli()
     if acc_output:
         g_val = float(acc_output.get("gemini_5h", "0%").rstrip("%"))
         c_val = float(acc_output.get("claude_5h", "0%").rstrip("%"))
-        pool_val = round((g_val + c_val) / 2, 1)
-        pool_rst = max(acc_output.get("gemini_5h_reset_epoch", 0), acc_output.get("claude_5h_reset_epoch", 0))
-        quota_fmt = get_quota_format()
-        pool_tokens = format_tokens(int(pool_val / 100 * 100_000))
-        if quota_fmt == "tokens":
-            pool_display_str = pool_tokens
-        elif quota_fmt in ("both", "combined"):
-            pool_display_str = f"{pool_val}% ({pool_tokens})"
-        else:
-            pool_display_str = f"{pool_val}%"
-        acc_output["pool_pct"] = pool_val
-        acc_output["pool_reset_epoch"] = pool_rst
-        acc_output["pool_display"] = pool_display_str
-
         output = {
+            "source": "agy_cli",
             "accounts": [acc_output],
             "summary": {
                 "total_accounts": 1,
@@ -640,17 +650,43 @@ def run_fetch_cycle(out_path):
                 "active_claude_accounts": 1 if c_val > 0 else 0,
                 "total_gemini_5h_pct": g_val,
                 "total_claude_5h_pct": c_val,
-                "pool_pct": pool_val,
-                "pool_display": pool_display_str,
-                "pool_reset_epoch": pool_rst,
             },
             "last_updated_epoch": int(time.time())
         }
+        if ecpa_running:
+            pool_val = round((g_val + c_val) / 2, 1)
+            pool_rst = max(acc_output.get("gemini_5h_reset_epoch", 0), acc_output.get("claude_5h_reset_epoch", 0))
+            quota_fmt = get_quota_format()
+            pool_tokens = format_tokens(int(pool_val / 100 * 100_000))
+            if quota_fmt == "tokens":
+                pool_display_str = pool_tokens
+            elif quota_fmt in ("both", "combined"):
+                pool_display_str = f"{pool_val}% ({pool_tokens})"
+            else:
+                pool_display_str = f"{pool_val}%"
+            acc_output["pool_pct"] = pool_val
+            acc_output["pool_reset_epoch"] = pool_rst
+            acc_output["pool_display"] = pool_display_str
+            output["summary"]["pool_pct"] = pool_val
+            output["summary"]["pool_display"] = pool_display_str
+            output["summary"]["pool_reset_epoch"] = pool_rst
         write_output_json(out_path, output)
         return output
 
-    # 3. Fallback: preserve existing data alive if fetch temporarily failed
+    # 3. Fallback: preserve existing data alive if fetch temporarily failed,
+    #    but clear stale CPA pool data when ecpa is not running.
     if current_data:
+        is_pool_cache = (
+            current_data.get("source") == "cpa_pool"
+            or "pool_pct" in current_data.get("summary", {})
+            or len(current_data.get("accounts", [])) > 1
+        )
+        if not ecpa_running and is_pool_cache:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+            return None
         current_data["last_updated_epoch"] = int(time.time())
         write_output_json(out_path, current_data)
         return current_data
@@ -676,9 +712,16 @@ def main():
         if data:
             num_acc = len(data.get("accounts", []))
             summary = data.get("summary", {})
-            pool_pct = summary.get("pool_pct", summary.get("total_gemini_5h_pct", 0))
-            print(f"{C_SUCCESS}✔{C_RESET} Fetched quota for {C_BOLD}{num_acc}{C_RESET} account(s) from CPA pool")
-            print(f"  {C_INFO}•{C_RESET} Unified Pool Quota: {C_BOLD}{pool_pct}%{C_RESET}")
+            source = data.get("source", "cpa_pool")
+            if source == "cpa_pool":
+                pool_pct = summary.get("pool_pct", summary.get("total_gemini_5h_pct", 0))
+                print(f"{C_SUCCESS}✔{C_RESET} Fetched quota for {C_BOLD}{num_acc}{C_RESET} account(s) from CPA pool")
+                print(f"  {C_INFO}•{C_RESET} Unified Pool Quota: {C_BOLD}{pool_pct}%{C_RESET}")
+            else:
+                g_pct = summary.get("total_gemini_5h_pct", 0)
+                c_pct = summary.get("total_claude_5h_pct", 0)
+                print(f"{C_SUCCESS}✔{C_RESET} Fetched quota for {C_BOLD}{num_acc}{C_RESET} account(s) from agy CLI (ecpa not running)")
+                print(f"  {C_INFO}•{C_RESET} Gemini: {C_BOLD}{g_pct}%{C_RESET} | Claude: {C_BOLD}{c_pct}%{C_RESET}")
             print(f"  {C_DIM}↳ Cache written to {out_path}{C_RESET}")
             sys.exit(0)
         else:
